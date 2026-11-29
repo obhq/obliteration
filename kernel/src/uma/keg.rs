@@ -19,6 +19,7 @@ pub struct UmaKeg {
     vm: &'static Vm,
     size: NonZero<usize>,                                  // uk_size
     rsize: usize,                                          // uk_rsize
+    align: usize,                                          // uk_align
     pgoff: usize,                                          // uk_pgoff
     ppera: usize,                                          // uk_ppera
     ipers: usize,                                          // uk_ipers
@@ -174,6 +175,7 @@ impl UmaKeg {
             vm,
             size,
             rsize,
+            align,
             pgoff,
             ppera,
             ipers,
@@ -195,6 +197,11 @@ impl UmaKeg {
 
     pub fn allocated_size(&self) -> usize {
         self.rsize
+    }
+
+    /// Note that the return value is actual aligment **minus** one.
+    pub fn align(&self) -> usize {
+        self.align
     }
 
     pub fn item_per_slab(&self) -> usize {

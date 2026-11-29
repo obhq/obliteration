@@ -4,10 +4,10 @@ use crate::lock::Mutex;
 use crate::mem::Strong;
 use crate::vm::Vm;
 use alloc::collections::VecDeque;
-use alloc::collections::linked_list::LinkedList;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::alloc::{AllocError, Allocator, Layout};
 use core::cell::RefCell;
 use core::cmp::min;
 use core::num::NonZero;
@@ -18,6 +18,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Implementation of `uma_zone` structure.
 ///
+/// The Orbis store the keg in a linked list `uz_kegs`. From what I saw this list never have more
+/// than one item so we store the keg directly.
+///
 /// We don't implement `uz_init`, `uz_ctor` and `uz_dtor` by design since it is not idiomatic to
 /// Rust.
 pub struct UmaZone {
@@ -25,9 +28,9 @@ pub struct UmaZone {
     bucket_keys: Arc<Vec<usize>>,
     bucket_zones: Arc<Vec<UmaZone>>,
     ty: ZoneType,
-    size: NonZero<usize>,                                              // uz_size
+    keg: Arc<UmaKeg>, // uz_kegs + uz_klink
     slab: unsafe fn(&Arc<UmaKeg>, Alloc) -> Option<Pin<Strong<Slab>>>, // uz_slab
-    caches: CpuLocal<RefCell<UmaCache>>,                               // uz_cpu
+    caches: CpuLocal<RefCell<UmaCache>>, // uz_cpu
     state: Mutex<ZoneState>,
 }
 
@@ -120,11 +123,10 @@ impl UmaZone {
             bucket_keys,
             bucket_zones,
             ty,
-            size: keg.size(),
+            keg,
             slab: Self::fetch_slab,
             caches: CpuLocal::new(|_| RefCell::default()),
             state: Mutex::new(ZoneState {
-                kegs: LinkedList::from([keg]),
                 full_buckets: VecDeque::default(),
                 free_buckets: VecDeque::default(),
                 alloc_count: 0,
@@ -136,8 +138,9 @@ impl UmaZone {
         }
     }
 
+    /// Returns the value of `uz_size`.
     pub fn size(&self) -> NonZero<usize> {
-        self.size
+        self.keg.size()
     }
 
     /// See `uma_zalloc_arg` on the Orbis for a reference.
@@ -235,7 +238,7 @@ impl UmaZone {
 
         // The Orbis apply M_ZERO after calling uz_ctor, which seems like a bug.
         if flags.has_any(Alloc::Zero) {
-            unsafe { m.write_bytes(0, self.size.get()) };
+            unsafe { m.write_bytes(0, self.size().get()) };
         }
 
         m
@@ -439,13 +442,12 @@ impl UmaZone {
 
         if state.fills < config().cpu_count().get().into() {
             let n = min(b.items.len(), state.count);
-            let k = state.kegs.front().unwrap();
             let mut f = flags;
 
             state.fills += 1;
 
             while b.hdr.len < n {
-                let s = match unsafe { (self.slab)(k, f) } {
+                let s = match unsafe { (self.slab)(&self.keg, f) } {
                     Some(v) => v,
                     None => todo!(),
                 };
@@ -488,8 +490,7 @@ impl UmaZone {
     /// |PS4 11.00|0x13DD50|
     fn alloc_item(&self, state: &mut ZoneState, flags: Alloc) -> *mut u8 {
         // Get a slab.
-        let keg = state.kegs.front().unwrap();
-        let slab = unsafe { (self.slab)(keg, flags) };
+        let slab = unsafe { (self.slab)(&self.keg, flags) };
 
         if let Some(slab) = slab {
             let item = slab.alloc_item();
@@ -497,7 +498,7 @@ impl UmaZone {
             state.alloc_count += 1;
 
             if flags.has_any(Alloc::Zero) {
-                unsafe { item.write_bytes(0, self.size.get()) };
+                unsafe { item.write_bytes(0, self.size().get()) };
             }
 
             return item;
@@ -529,9 +530,54 @@ impl UmaZone {
     }
 }
 
+unsafe impl Allocator for UmaZone {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        // Check size and alignment.
+        if layout.size() > self.size().get() || layout.align() > (self.keg.align() + 1) {
+            return Err(AllocError);
+        }
+
+        // Allocate memory.
+        let mem = self.alloc(Alloc::Wait.into());
+
+        if mem.is_null() {
+            return Err(AllocError);
+        }
+
+        // TODO: It is unclear what size we should return here.
+        let mem = core::ptr::slice_from_raw_parts_mut(mem, self.size().into());
+
+        Ok(unsafe { NonNull::new_unchecked(mem) })
+    }
+
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        // Check size and alignment.
+        if layout.size() > self.size().get() || layout.align() > (self.keg.align() + 1) {
+            return Err(AllocError);
+        }
+
+        // Allocate memory.
+        let mem = self.alloc(Alloc::Wait | Alloc::Zero);
+
+        if mem.is_null() {
+            return Err(AllocError);
+        }
+
+        // TODO: It is unclear what size we should return here.
+        let mem = core::ptr::slice_from_raw_parts_mut(mem, self.size().into());
+
+        Ok(unsafe { NonNull::new_unchecked(mem) })
+    }
+
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, _: Layout) {
+        // TODO: It is unclear if we need to partial deallocate when the size is smaller than
+        // allocated block.
+        unsafe { self.free(ptr.as_ptr()) };
+    }
+}
+
 /// Contains mutable data for [UmaZone].
 struct ZoneState {
-    kegs: LinkedList<Arc<UmaKeg>>,              // uz_kegs + uz_klink
     full_buckets: VecDeque<NonNull<UmaBucket>>, // uz_full_bucket
     free_buckets: VecDeque<NonNull<UmaBucket>>, // uz_free_bucket
     alloc_count: u64,                           // uz_allocs
