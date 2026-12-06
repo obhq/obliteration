@@ -1,6 +1,6 @@
 use crate::config::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
-use crate::context::{CpuLocal, current_thread, uma};
-use crate::uma::{Alloc, SlabFlags, UmaFlags, UmaZone};
+use crate::context::{CpuLocal, current_thread};
+use crate::uma::{Alloc, SlabFlags, Uma, UmaFlags, UmaZone};
 use crate::vm::{PageObj, Vm, kaddr_to_phys};
 use alloc::string::ToString;
 use alloc::sync::Arc;
@@ -30,8 +30,7 @@ impl VmHeap {
     /// | Version | Offset |
     /// |---------|--------|
     /// |PS4 11.00|0x1A4B80|
-    pub fn new(vm: &'static Vm) -> Self {
-        let uma = uma().unwrap();
+    pub fn new(vm: &'static Vm, uma: &'static Uma) -> Self {
         let zones = core::array::from_fn(|align| {
             let mut zones = Vec::with_capacity(Self::KMEM_ZSIZE + 1);
             let mut last = 0;
@@ -50,7 +49,7 @@ impl VmHeap {
                 }
 
                 // Create zone.
-                let zone = Arc::new(uma.into_owned().create_zone(
+                let zone = Arc::new(uma.create_zone(
                     size.to_string(),
                     size,
                     Some(align - 1),

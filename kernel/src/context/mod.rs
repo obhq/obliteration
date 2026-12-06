@@ -1,18 +1,15 @@
 pub use self::arc::*;
 pub use self::arch::*;
 pub use self::local::*;
-pub use self::setup::*;
 
 use crate::arch::ArchConfig;
 use crate::config::Config;
 use crate::proc::Thread;
-use crate::uma::Uma;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::pin::pin;
-use core::ptr::null;
 use core::sync::atomic::Ordering;
 
 mod arc;
@@ -20,7 +17,6 @@ mod arc;
 #[cfg_attr(target_arch = "x86_64", path = "x86_64.rs")]
 mod arch;
 mod local;
-mod setup;
 
 /// See `pcpu_init` on the Orbis for a reference.
 ///
@@ -29,19 +25,17 @@ mod setup;
 /// - `config` must be the same object for all context.
 /// - `arch` must be the same object for all context.
 /// - `cpu` must be unique and valid.
-/// - `setup` must return the same objects for all context.
 ///
 /// # Reference offsets
 /// | Version | Offset |
 /// |---------|--------|
 /// |PS4 11.00|0x08DA70|
-pub unsafe fn run_with_context<T>(
+pub unsafe fn run_with_context(
     config: Arc<Config>,
     arch: Arc<ArchConfig>,
     cpu: usize,
     td: Arc<Thread>,
-    setup: impl FnOnce(&mut ContextSetup) -> T,
-    main: fn(T) -> !,
+    main: impl FnOnce() -> !,
 ) -> ! {
     // We use a different mechanism here. The Orbis put all of pcpu at a global level but we put it
     // on each CPU stack instead.
@@ -51,7 +45,6 @@ pub unsafe fn run_with_context<T>(
             arch: Arc::into_raw(arch.clone()),
             cpu,
             thread: Arc::into_raw(td),
-            uma: null(),
         },
         &arch,
     ));
@@ -61,7 +54,7 @@ pub unsafe fn run_with_context<T>(
     // Prevent any code before and after this line to cross this line.
     core::sync::atomic::fence(Ordering::AcqRel);
 
-    main(setup(&mut ContextSetup::new()));
+    main()
 }
 
 /// # Interrupt safety
@@ -96,16 +89,6 @@ pub fn current_thread() -> BorrowedArc<Thread> {
 
 pub const fn current_thread_offset() -> usize {
     offset_of!(Base, thread)
-}
-
-/// Returns [`None`] if called from context setup function.
-///
-/// # Interrupt safety
-/// This function can be called from interrupt handler.
-pub fn uma() -> Option<BorrowedArc<Uma>> {
-    // It does not matter if we are on a different CPU after we load the Context::uma because it is
-    // always the same for all CPU.
-    unsafe { BorrowedArc::new(Context::load_ptr::<{ offset_of!(Base, uma) }, _>()) }
 }
 
 /// Pin the calling thread to one CPU.
@@ -152,7 +135,6 @@ struct Base {
     arch: *const ArchConfig,
     cpu: usize,            // pc_cpuid
     thread: *const Thread, // pc_curthread
-    uma: *const Uma,
 }
 
 impl Drop for Base {

@@ -7,9 +7,9 @@ pub(self) use self::keg::*;
 
 use crate::config::PAGE_SIZE;
 use crate::vm::Vm;
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::alloc::Layout;
 use core::num::NonZero;
@@ -27,9 +27,9 @@ mod zone;
 /// Implementation of UMA system.
 pub struct Uma {
     vm: &'static Vm,
-    bucket_enable: Arc<AtomicBool>,
-    bucket_keys: Arc<Vec<usize>>,    // bucket_size
-    bucket_zones: Arc<Vec<UmaZone>>, // bucket_zones
+    bucket_enable: AtomicBool,
+    bucket_keys: Box<[usize]>,    // bucket_size
+    bucket_zones: Box<[UmaZone]>, // bucket_zones
 }
 
 impl Uma {
@@ -50,11 +50,16 @@ impl Uma {
     /// | Version | Offset |
     /// |---------|--------|
     /// |PS4 11.00|0x13CA70|
-    pub fn new(vm: &'static Vm) -> Arc<Self> {
-        let bucket_enable = Arc::new(AtomicBool::new(true)); // TODO: Use a proper value.
+    pub fn new(vm: &'static Vm) -> &'static Self {
         let mut bucket_keys = Vec::new();
         let mut bucket_zones = Vec::with_capacity(Self::BUCKET_SIZES.len());
         let mut ki = 0;
+        let uma = Box::leak(Box::new(Self {
+            vm,
+            bucket_enable: AtomicBool::new(true), // TODO: Use a proper value.
+            bucket_keys: Default::default(),
+            bucket_zones: Default::default(),
+        }));
 
         // Create bucket zones.
         for (si, size) in Self::BUCKET_SIZES.into_iter().enumerate() {
@@ -67,9 +72,9 @@ impl Uma {
 
             bucket_zones.push(UmaZone::new(
                 vm,
-                bucket_enable.clone(),
-                Arc::default(),
-                Arc::default(),
+                &uma.bucket_enable,
+                &[],
+                &[],
                 ZoneArgs {
                     name: format!("{size} Bucket"),
                     keg: None,
@@ -85,12 +90,9 @@ impl Uma {
             }
         }
 
-        Arc::new(Self {
-            vm,
-            bucket_enable,
-            bucket_keys: Arc::new(bucket_keys),
-            bucket_zones: Arc::new(bucket_zones),
-        })
+        uma.bucket_keys = bucket_keys.into_boxed_slice();
+        uma.bucket_zones = bucket_zones.into_boxed_slice();
+        uma
     }
 
     /// See `uma_zcreate` on the Orbis for a reference.
@@ -99,9 +101,8 @@ impl Uma {
     /// | Version | Offset |
     /// |---------|--------|
     /// |PS4 11.00|0x13DC80|
-    #[allow(clippy::too_many_arguments)] // TODO: Find a better way.
     pub fn create_zone(
-        &self,
+        &'static self,
         name: impl Into<String>,
         size: NonZero<usize>,
         align: Option<usize>,
@@ -111,9 +112,9 @@ impl Uma {
         // does not idomatic to Rust, which mean our uma_zone itself can live on the stack.
         UmaZone::new(
             self.vm,
-            self.bucket_enable.clone(),
-            self.bucket_keys.clone(),
-            self.bucket_zones.clone(),
+            &self.bucket_enable,
+            &self.bucket_keys,
+            &self.bucket_zones,
             ZoneArgs {
                 name: name.into(),
                 keg: None,

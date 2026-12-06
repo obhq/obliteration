@@ -6,7 +6,6 @@ use crate::vm::Vm;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::alloc::{AllocError, Allocator, Layout};
 use core::cell::RefCell;
 use core::cmp::min;
@@ -24,9 +23,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// We don't implement `uz_init`, `uz_ctor` and `uz_dtor` by design since it is not idiomatic to
 /// Rust.
 pub struct UmaZone {
-    bucket_enable: Arc<AtomicBool>,
-    bucket_keys: Arc<Vec<usize>>,
-    bucket_zones: Arc<Vec<UmaZone>>,
+    bucket_enable: &'static AtomicBool,
+    bucket_keys: &'static [usize],
+    bucket_zones: &'static [UmaZone],
     ty: ZoneType,
     keg: Arc<UmaKeg>, // uz_kegs + uz_klink
     slab: unsafe fn(&Arc<UmaKeg>, Alloc) -> Option<Pin<Strong<Slab>>>, // uz_slab
@@ -45,9 +44,9 @@ impl UmaZone {
     /// |PS4 11.00|0x13D490|
     pub(super) fn new(
         vm: &'static Vm,
-        bucket_enable: Arc<AtomicBool>,
-        bucket_keys: Arc<Vec<usize>>,
-        bucket_zones: Arc<Vec<UmaZone>>,
+        bucket_enable: &'static AtomicBool,
+        bucket_keys: &'static [usize],
+        bucket_zones: &'static [UmaZone],
         args: ZoneArgs,
     ) -> Self {
         let name = args.name;
