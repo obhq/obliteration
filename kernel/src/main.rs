@@ -4,7 +4,7 @@
 #![allow(clippy::type_complexity)] // Type aliasing hide the actual type.
 
 use self::config::{Config, Dipsw, PAGE_MASK, PAGE_SHIFT, PAGE_SIZE, Param1};
-use self::context::{ContextSetup, arch, config};
+use self::context::{arch, config};
 use self::dmem::Dmem;
 use self::imgact::Ps4Abi;
 use self::malloc::KernelHeap;
@@ -85,23 +85,10 @@ fn main(map: &'static ::config::KernelMap, config: &'static ::config::Config) ->
     // Activate CPU context.
     let thread0 = Arc::new(thread0);
 
-    unsafe {
-        self::context::run_with_context(
-            config,
-            arch,
-            0,
-            thread0,
-            move |s| setup(s, map, params1),
-            run,
-        )
-    };
+    unsafe { self::context::run_with_context(config, arch, 0, thread0, move || run(map, params1)) };
 }
 
-fn setup(
-    setup: &mut ContextSetup,
-    map: &'static ::config::KernelMap,
-    param1: Arc<Param1>,
-) -> SetupResult {
+fn run(map: &'static ::config::KernelMap, param1: Arc<Param1>) -> ! {
     // Initialize physical memory.
     let mut mi = load_memory_map();
     let mut buf = String::with_capacity(0x2000);
@@ -278,20 +265,14 @@ fn setup(
     let pmgr = ProcMgr::new();
     let (vm, uma) = init_vm(phys_avail, &dmem);
 
-    setup.set_uma(uma); // 161 on PS4 11.00.
-
-    SetupResult { pmgr, vm }
-}
-
-fn run(sr: SetupResult) -> ! {
     // Activate stage 2 heap.
     info!("Activating stage 2 heap.");
 
-    unsafe { KERNEL_HEAP.activate_stage2(sr.vm) };
+    unsafe { KERNEL_HEAP.activate_stage2(vm, uma) };
 
     // Run remaining sysinit vector.
-    create_init(&sr); // 659 on PS4 11.00.
-    swapper(&sr); // 1119 on PS4 11.00.
+    create_init(&pmgr); // 659 on PS4 11.00.
+    swapper(&pmgr); // 1119 on PS4 11.00.
 }
 
 /// See `getmemsize` on the Orbis for a reference.
@@ -495,7 +476,7 @@ fn adjust_boot_area(original: usize) -> BootInfo {
 /// | Version | Offset |
 /// |---------|--------|
 /// |PS4 11.00|0x39A390|
-fn init_vm(phys_avail: [usize; 61], dmem: &Dmem) -> (&'static Vm, Arc<Uma>) {
+fn init_vm(phys_avail: [usize; 61], dmem: &Dmem) -> (&'static Vm, &'static Uma) {
     // TODO: Get ma from parse_srat.
     let vm = Vm::new(phys_avail, None, dmem).unwrap();
 
@@ -509,13 +490,13 @@ fn init_vm(phys_avail: [usize; 61], dmem: &Dmem) -> (&'static Vm, Arc<Uma>) {
 /// | Version | Offset |
 /// |---------|--------|
 /// |PS4 11.00|0x2BEF30|
-fn create_init(sr: &SetupResult) {
+fn create_init(pmgr: &ProcMgr) {
     let abi = Arc::new(Ps4Abi);
     let flags = Fork::CopyFd | Fork::CreateProcess;
 
     info!("Creating init process.");
 
-    sr.pmgr.fork(abi, flags).unwrap();
+    pmgr.fork(abi, flags).unwrap();
 
     todo!()
 }
@@ -526,11 +507,11 @@ fn create_init(sr: &SetupResult) {
 /// | Version | Offset |
 /// |---------|--------|
 /// |PS4 11.00|0x437E00|
-fn swapper(sr: &SetupResult) -> ! {
+fn swapper(pmgr: &ProcMgr) -> ! {
     // TODO: Subscribe to "system_suspend_phase2_pre_sync" and "system_resume_phase2" event.
     loop {
         // TODO: Implement a call to vm_page_count_min().
-        let procs = sr.pmgr.list();
+        let procs = pmgr.list();
 
         if procs.len() == 0 {
             // TODO: The PS4 check for some value for non-zero but it seems like that value always
@@ -553,12 +534,6 @@ impl ProcAbi for Proc0Abi {
     fn syscall_handler(&self) {
         unimplemented!()
     }
-}
-
-/// Result of [`setup()`].
-struct SetupResult {
-    pmgr: Arc<ProcMgr>,
-    vm: &'static Vm,
 }
 
 /// Contains memory information populated from memory map.

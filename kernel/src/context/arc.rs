@@ -1,4 +1,3 @@
-use alloc::sync::Arc;
 use core::ops::Deref;
 
 /// Provides an access to the value of [Arc](alloc::sync::Arc) on [Context](super::Context) without
@@ -17,12 +16,6 @@ pub struct BorrowedArc<T>(*const T); // A pointer make this type automatically !
 
 impl<T> BorrowedArc<T> {
     /// # Safety
-    /// `v` must be owned by [Arc](alloc::sync::Arc) if not null.
-    pub(super) const unsafe fn new(v: *const T) -> Option<Self> {
-        if v.is_null() { None } else { Some(Self(v)) }
-    }
-
-    /// # Safety
     /// `v` must be owned by [Arc](alloc::sync::Arc).
     pub(super) const unsafe fn from_non_null(v: *const T) -> Self {
         Self(v)
@@ -33,12 +26,6 @@ impl<T> BorrowedArc<T> {
     /// a method on the inner type.
     pub fn as_ptr(this: &Self) -> *const T {
         this.0
-    }
-
-    pub fn into_owned(self) -> Arc<T> {
-        // SAFETY: This is safe because the requirement of new() and from_non_null().
-        unsafe { Arc::increment_strong_count(self.0) };
-        unsafe { Arc::from_raw(self.0) }
     }
 }
 
