@@ -173,12 +173,9 @@ impl Vmm<()> {
             CpuModel::Pro => {
                 use hv::{FeatLeaf, HypervisorExt};
 
-                // Set vendor to AuthenticAMD but keep the highest leaf from the host.
-                let max = hv.cpu_features().iter().find(|f| f.id == 0).unwrap().eax;
-
                 hv.set_cpuid(FeatLeaf {
                     id: 0,
-                    eax: max,
+                    eax: 0xD,
                     ebx: 0x68747541,
                     ecx: 0x444D4163,
                     edx: 0x69746E65,
