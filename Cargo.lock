@@ -3131,7 +3131,6 @@ dependencies = [
  "bitfield-struct",
  "bitflag",
  "config",
- "crossbeam-utils",
  "hashbrown 0.16.0",
  "humansize",
  "indexmap",

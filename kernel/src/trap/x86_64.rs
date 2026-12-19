@@ -75,4 +75,4 @@ pub struct TrapFrame {
     pub gs: u16,     // tf_gs
 }
 
-const _: () = assert!(core::mem::needs_drop::<TrapFrame>() == false);
+const _: () = assert!(!core::mem::needs_drop::<TrapFrame>());

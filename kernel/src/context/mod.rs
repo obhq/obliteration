@@ -151,7 +151,7 @@ struct Base {
     thread: *const LocalState, // pc_curthread
 }
 
-const _: () = assert!(core::mem::needs_drop::<Context>() == false);
+const _: () = assert!(!core::mem::needs_drop::<Context>());
 
 /// RAII struct to pin the current thread to a CPU.
 ///

@@ -127,7 +127,7 @@ pub struct MappedMutex<'a, T> {
 
 impl<T> Drop for MappedMutex<'_, T> {
     fn drop(&mut self) {
-        unlock(self.td, &self.lock);
+        unlock(self.td, self.lock);
     }
 }
 
