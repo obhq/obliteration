@@ -79,9 +79,9 @@ unsafe impl GlobalAlloc for KernelHeap {
                     .malloc(layout)
                     .map_or(null_mut(), |v| v.as_ptr())
             },
-            Stage::Two(vm, primitive) => match unsafe { current_thread().active_heap_guard() } {
-                0 => unsafe { vm.alloc(layout) },
-                _ => unsafe {
+            Stage::Two(vm, primitive) => match current_thread().unwrap().lock_vm_heap() {
+                Some(v) => unsafe { vm.alloc(v, layout) },
+                None => unsafe {
                     primitive
                         .lock()
                         .malloc(layout)

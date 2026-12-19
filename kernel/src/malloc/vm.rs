@@ -1,5 +1,6 @@
 use crate::config::{PAGE_MASK, PAGE_SHIFT, PAGE_SIZE};
-use crate::context::{CpuLocal, current_thread};
+use crate::context::CpuLocal;
+use crate::proc::HeapGuard;
 use crate::uma::{Alloc, SlabFlags, Uma, UmaFlags, UmaZone};
 use crate::vm::{PageObj, Vm, kaddr_to_phys};
 use alloc::string::ToString;
@@ -74,6 +75,8 @@ impl VmHeap {
 
     /// Returns null on failure.
     ///
+    /// Note that our implementation imply `M_WAITOK`.
+    ///
     /// See `malloc` on the Orbis for a reference.
     ///
     /// # Safety
@@ -83,16 +86,8 @@ impl VmHeap {
     /// | Version | Offset |
     /// |---------|--------|
     /// |PS4 11.00|0x1A4220|
-    pub unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // Our implementation imply M_WAITOK.
-        let td = current_thread();
-
-        if !td.can_sleep() {
-            panic!("heap allocation in a non-sleeping context is not supported");
-        }
-
+    pub unsafe fn alloc(&self, lock: HeapGuard, layout: Layout) -> *mut u8 {
         // Determine how to allocate.
-        let lock = unsafe { td.disable_vm_heap() };
         let size = layout.size();
         let mem = if size <= PAGE_SIZE.get() {
             // Get zone to allocate from.

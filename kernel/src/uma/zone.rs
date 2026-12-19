@@ -151,11 +151,7 @@ impl UmaZone {
     pub fn alloc(&self, flags: Alloc) -> *mut u8 {
         if flags.has_any(Alloc::Wait) {
             // TODO: The Orbis also modify td_pflags on a certain condition.
-            let td = current_thread();
-
-            if !td.can_sleep() {
-                panic!("attempt to do waitable heap allocation in a non-sleeping context");
-            }
+            current_thread().unwrap();
         }
 
         let m = loop {

@@ -190,6 +190,9 @@ impl Vm {
 
     /// See `vm_page_alloc` on the Orbis for a reference.
     ///
+    /// # Panics
+    /// If called from interrupt handler.
+    ///
     /// # Reference offsets
     /// | Version | Offset |
     /// |---------|--------|
@@ -200,8 +203,8 @@ impl Vm {
         pindex: usize,
         flags: VmAlloc,
     ) -> Option<Arc<VmPage>> {
+        let td = current_thread().unwrap();
         let vm = obj.as_ref().map_or(0, |v| v.vm());
-        let td = current_thread();
         let mut stats = self.stats[vm].lock();
         let available = stats.free_count + stats.cache_count;
 

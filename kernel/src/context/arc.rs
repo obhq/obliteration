@@ -20,13 +20,6 @@ impl<T> BorrowedArc<T> {
     pub(super) const unsafe fn from_non_null(v: *const T) -> Self {
         Self(v)
     }
-
-    /// Note that this is an associated function, which means that you have to call it as
-    /// `BorrowedArc::as_ptr(v)` instead of `v.as_ptr()`. This is so that there is no conflict with
-    /// a method on the inner type.
-    pub fn as_ptr(this: &Self) -> *const T {
-        this.0
-    }
 }
 
 impl<T> Clone for BorrowedArc<T> {

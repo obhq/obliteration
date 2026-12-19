@@ -27,7 +27,15 @@ impl Context {
         todo!()
     }
 
+    pub unsafe fn load_volatile_ptr<const O: usize, T>() -> *const T {
+        todo!();
+    }
+
     pub unsafe fn load_volatile_usize<const O: usize>() -> usize {
+        todo!()
+    }
+
+    pub unsafe fn write_ptr<const O: usize, T>(v: *const T) {
         todo!()
     }
 }
