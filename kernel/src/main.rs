@@ -8,7 +8,7 @@ use self::context::{arch, config};
 use self::dmem::Dmem;
 use self::imgact::Ps4Abi;
 use self::malloc::KernelHeap;
-use self::proc::{Fork, Proc, ProcAbi, ProcMgr, Thread};
+use self::proc::{Fork, LocalState, Proc, ProcAbi, ProcMgr, Thread};
 use self::sched::sleep;
 use self::uma::Uma;
 use self::vm::Vm;
@@ -80,10 +80,10 @@ fn main(map: &'static ::config::KernelMap, config: &'static ::config::Config) ->
 
     // Setup thread0 to represent this thread.
     let proc0 = Arc::new(proc0);
-    let thread0 = Thread::new_bare(proc0);
+    let thread0 = Thread::new_bare();
 
     // Activate CPU context.
-    let thread0 = Arc::new(thread0);
+    let thread0 = LocalState::new(proc0, Arc::new(thread0));
 
     unsafe { self::context::run_with_context(config, arch, 0, thread0, move || run(map, params1)) };
 }

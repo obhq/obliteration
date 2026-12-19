@@ -1,17 +1,20 @@
-use crate::context::current_thread;
+use crate::context::{current_thread, handle_interrupt};
 use config::BootEnv;
-use core::sync::atomic::Ordering;
 use krt::boot_env;
 
 /// Main entry point for interrupt.
 ///
-/// This will be called by an inline assembly.
+/// See `trap` function on the Orbis for a reference.
 ///
-/// See `trap` function on the PS4 for a reference.
-pub extern "C" fn interrupt_handler(frame: &mut TrapFrame) {
-    let td = current_thread();
-
-    unsafe { td.active_interrupts().fetch_add(1, Ordering::Relaxed) };
+/// # Safety
+/// This function can only be called by interrupt's entry point.
+///
+/// # Reference offsets
+/// | Version | Offset |
+/// |---------|--------|
+/// |PS4 11.00|0x3C59D0|
+pub unsafe extern "C" fn interrupt_handler(frame: &mut TrapFrame) {
+    let cx = unsafe { handle_interrupt() };
 
     match frame.num {
         TrapNo::Breakpoint => match boot_env() {
@@ -19,7 +22,7 @@ pub extern "C" fn interrupt_handler(frame: &mut TrapFrame) {
         },
     }
 
-    unsafe { td.active_interrupts().fetch_sub(1, Ordering::Relaxed) };
+    drop(cx);
 }
 
 /// Main entry point for `syscall` instruction.
@@ -32,20 +35,17 @@ pub extern "C" fn interrupt_handler(frame: &mut TrapFrame) {
 /// This function can only be called by syscall's entry point.
 pub unsafe extern "C" fn syscall_handler() {
     // TODO: Implement pc_cnt.v_syscall increment.
-    let td = current_thread();
-    let cx = unsafe { td.local_state_unchecked() };
-    let p = td.proc();
+    let td = current_thread().unwrap();
 
-    cx.profiling_ticks = 0;
+    td.profiling_ticks().set(0);
 
     // We merge sv_fetch_syscall_args and the code to invoke each syscall handler together.
-    p.abi().syscall_handler();
+    td.proc().abi().syscall_handler();
 
     todo!()
 }
 
 /// Predefined interrupt vector number.
-#[allow(dead_code)] // Used by inline assembly.
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TrapNo {
@@ -74,3 +74,5 @@ pub struct TrapFrame {
     pub fs: u16,     // tf_fs
     pub gs: u16,     // tf_gs
 }
+
+const _: () = assert!(!core::mem::needs_drop::<TrapFrame>());

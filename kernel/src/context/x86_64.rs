@@ -64,6 +64,21 @@ impl Context {
         v
     }
 
+    pub unsafe fn load_volatile_ptr<const O: usize, T>() -> *const T {
+        let mut v;
+
+        unsafe {
+            asm!(
+                "mov {out}, gs:[{off}]",
+                off = const O,
+                out = out(reg) v,
+                options(preserves_flags, nostack)
+            )
+        };
+
+        v
+    }
+
     pub unsafe fn load_volatile_usize<const O: usize>() -> usize {
         let mut v;
 
@@ -77,5 +92,16 @@ impl Context {
         };
 
         v
+    }
+
+    pub unsafe fn write_ptr<const O: usize, T>(v: *const T) {
+        unsafe {
+            asm!(
+                "mov gs:[{off}], {val}",
+                off = const O,
+                val = in(reg) v,
+                options(preserves_flags, nostack)
+            )
+        };
     }
 }

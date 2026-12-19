@@ -1,6 +1,6 @@
 use crate::config::{Config, Dipsw};
 use crate::context::{current_trap_rsp_offset, current_user_rsp_offset};
-use crate::trap::{interrupt_handler, syscall_handler};
+use crate::trap::{TrapFrame, TrapNo, interrupt_handler, syscall_handler};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -10,7 +10,7 @@ use bitfield_struct::bitfield;
 use config::KernelMap;
 use core::arch::{asm, global_asm, naked_asm};
 use core::fmt::Write;
-use core::mem::{transmute, zeroed};
+use core::mem::{offset_of, transmute, zeroed};
 use x86_64::{
     Dpl, Efer, Gdtr, Rflags, SegmentDescriptor, SegmentSelector, Star, Tss64, TssDescriptor,
 };
@@ -159,7 +159,7 @@ pub unsafe fn setup_main_cpu(
         unsafe { IDT[n] = d };
     };
 
-    set_idt(3, Xbpt, 0b1110, Dpl::Ring3, 0);
+    set_idt(3, int_bpt, 0b1110, Dpl::Ring3, 0);
 
     // Set IDT.
     let limit = (size_of::<GateDescriptor>() * IDT_LEN - 1)
@@ -314,20 +314,30 @@ unsafe extern "C" {
     safe static secondary_start: [u8; 0];
     safe static secondary_end: [u8; 0];
 
-    fn Xbpt() -> !;
     fn syscall_entry64() -> !;
     fn syscall_entry32() -> !;
 }
 
-// See Xbpt on the PS4 for a reference.
-global_asm!(
-    "Xbpt:", // TODO: Check if coming from user-space.
-    "sub rsp, 0x80", // TODO: Use const from Rust 1.82.
-    "mov dword ptr [rsp+0x78], 3", // TODO: Use const from Rust 1.82.
-    "mov rdi, rsp",
-    "call {f}",
-    f = sym interrupt_handler
-);
+/// See `Xbpt` on the Orbis for a reference.
+///
+/// # Reference offsets
+/// | Version | Offset |
+/// |---------|--------|
+/// |PS4 11.00|0x2D2280|
+#[unsafe(naked)]
+unsafe extern "C" fn int_bpt() -> ! {
+    naked_asm!(
+        "sub rsp, {size}",
+        "mov dword ptr [rsp+{num}], {ty}",
+        "mov rdi, rsp",
+        "call {handler}",
+        "ud2",
+        size = const size_of::<TrapFrame>(),
+        num = const offset_of!(TrapFrame, num),
+        handler = sym interrupt_handler,
+        ty = const TrapNo::Breakpoint as u32,
+    )
+}
 
 // See Xfast_syscall on the PS4 for a reference.
 global_asm!(

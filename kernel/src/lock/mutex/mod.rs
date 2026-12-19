@@ -1,47 +1,45 @@
 use super::MTX_UNOWNED;
-use crate::context::{BorrowedArc, current_thread};
-use alloc::rc::Rc;
+use crate::context::current_thread;
+use crate::proc::LocalState;
 use core::cell::UnsafeCell;
-use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// Implementation of `mtx` structure.
 pub struct Mutex<T> {
     data: UnsafeCell<T>,
-    owning: AtomicUsize,          // mtx_lock
-    phantom: PhantomData<Rc<()>>, // For !Send and !Sync.
+    owning: AtomicUsize, // mtx_lock
 }
 
 impl<T> Mutex<T> {
-    /// See `mtx_init` on the PS4 for a reference.
+    /// See `mtx_init` on the Orbis for a reference.
+    ///
+    /// # Reference offsets
+    /// | Version | Offset |
+    /// |---------|--------|
+    /// |PS4 11.00|0x10F110|
     pub const fn new(data: T) -> Self {
         Self {
             data: UnsafeCell::new(data),
             owning: AtomicUsize::new(MTX_UNOWNED),
-            phantom: PhantomData,
         }
     }
 
     /// See `_mtx_lock_flags` on the Orbis for a reference.
     ///
     /// # Panics
-    /// If the mutex already locked by the calling thread.
+    /// - If the mutex already locked by the calling thread.
+    /// - If called from interrupt handler.
     ///
     /// # Reference offsets
     /// | Version | Offset |
     /// |---------|--------|
     /// |PS4 11.00|0x10E6A0|
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        // Check if the current thread can sleep.
-        let td = current_thread();
-
-        if !td.can_sleep() {
-            panic!("locking a mutex in a non-sleeping context is not supported");
-        }
-
         // Take ownership.
-        let new_owner = BorrowedArc::as_ptr(&td) as usize;
+        let td = current_thread().unwrap();
+        let new_owner = td as *const LocalState as usize;
 
         if let Err(p) = self.owning.compare_exchange(
             MTX_UNOWNED,
@@ -56,39 +54,12 @@ impl<T> Mutex<T> {
             todo!()
         }
 
-        // SAFETY: td is the execution thread and td.can_sleep() on the above already reject a call
-        // from interrupt handler.
-        unsafe { td.active_mutexes().as_ref().update(|v| v.strict_add(1)) };
+        td.mutexes().update(|v| v.strict_add(1));
 
         MutexGuard {
+            td,
             data: self.data.get(),
             lock: &self.owning,
-            phantom: PhantomData,
-        }
-    }
-
-    /// See `_mtx_unlock_flags` on the PS4 for a reference.
-    ///
-    /// # Safety
-    /// Must be called by the thread that own `lock`.
-    unsafe fn unlock(lock: &AtomicUsize) {
-        let td = current_thread();
-
-        // SAFETY: td is the execution thread and safety requirement of this function guarantee we
-        // are not called from interrupt handler.
-        unsafe { td.active_mutexes().as_ref().update(|v| v - 1) };
-
-        // TODO: There is a check for (m->lock_object).lo_data == 0 on the PS4.
-        if lock
-            .compare_exchange(
-                BorrowedArc::as_ptr(&td) as usize,
-                MTX_UNOWNED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            )
-            .is_err()
-        {
-            todo!()
         }
     }
 }
@@ -104,36 +75,32 @@ unsafe impl<T: Send> Sync for Mutex<T> {}
 
 /// An RAII implementation of a "scoped lock" of a mutex. When this structure is dropped (falls out
 /// of scope), the lock will be unlocked.
-///
-/// This struct must not implement [`Send`].
 pub struct MutexGuard<'a, T> {
+    td: &'static LocalState,
     data: *mut T,
-    lock: *const AtomicUsize,
-    phantom: PhantomData<&'a Mutex<T>>,
+    lock: &'a AtomicUsize,
 }
 
-impl<'a, T> MutexGuard<'a, T> {
+impl<'a, T: 'a> MutexGuard<'a, T> {
     pub fn map<O, F>(this: Self, f: F) -> MappedMutex<'a, O>
     where
         F: FnOnce(&'a mut T) -> O + 'a,
     {
+        let mut this = ManuallyDrop::new(this);
+        let this = this.deref_mut();
         let data = unsafe { f(&mut *this.data) };
-        let lock = this.lock;
-
-        core::mem::forget(this);
 
         MappedMutex {
+            td: this.td,
             data,
-            lock,
-            phantom: PhantomData,
+            lock: this.lock,
         }
     }
 }
 
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: This struct does not implement Send.
-        unsafe { Mutex::<T>::unlock(&*self.lock) };
+        unlock(self.td, self.lock);
     }
 }
 
@@ -151,21 +118,16 @@ impl<T> DerefMut for MutexGuard<'_, T> {
     }
 }
 
-unsafe impl<T: Sync> Sync for MutexGuard<'_, T> {}
-
-/// An RAII mutex guard returned by [`MutexGuard::map()`].
-///
-/// This struct must not implement [`Send`].
+/// An RAII mutex guard returned by [MutexGuard::map()].
 pub struct MappedMutex<'a, T> {
+    td: &'static LocalState,
     data: T,
-    lock: *const AtomicUsize,
-    phantom: PhantomData<&'a Mutex<T>>,
+    lock: &'a AtomicUsize,
 }
 
 impl<T> Drop for MappedMutex<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: This struct does not implement Send.
-        unsafe { Mutex::<T>::unlock(&*self.lock) };
+        unlock(self.td, self.lock);
     }
 }
 
@@ -183,4 +145,25 @@ impl<T> DerefMut for MappedMutex<'_, T> {
     }
 }
 
-unsafe impl<T: Sync> Sync for MappedMutex<'_, T> {}
+/// See `_mtx_unlock_flags` on the Orbis for a reference.
+///
+/// # Panics
+/// If `td` does not own `lock`.
+///
+/// # Reference offsets
+/// | Version | Offset |
+/// |---------|--------|
+/// |PS4 11.00|0x10E950|
+fn unlock(td: &'static LocalState, lock: &AtomicUsize) {
+    td.mutexes().update(|v| v - 1);
+
+    // TODO: Check why Orbis allow unlock from non-owning thread.
+    let owner = td as *const LocalState as usize;
+
+    if lock
+        .compare_exchange(owner, MTX_UNOWNED, Ordering::Release, Ordering::Relaxed)
+        .is_err()
+    {
+        panic!("attempt to unlock a mutex from non-owning thread");
+    }
+}

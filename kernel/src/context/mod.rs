@@ -4,12 +4,11 @@ pub use self::local::*;
 
 use crate::arch::ArchConfig;
 use crate::config::Config;
-use crate::proc::Thread;
-use alloc::rc::Rc;
+use crate::proc::LocalState;
 use alloc::sync::Arc;
-use core::marker::PhantomData;
 use core::mem::offset_of;
 use core::pin::pin;
+use core::ptr::null;
 use core::sync::atomic::Ordering;
 
 mod arc;
@@ -34,7 +33,7 @@ pub unsafe fn run_with_context(
     config: Arc<Config>,
     arch: Arc<ArchConfig>,
     cpu: usize,
-    td: Arc<Thread>,
+    td: LocalState,
     main: impl FnOnce() -> !,
 ) -> ! {
     // We use a different mechanism here. The Orbis put all of pcpu at a global level but we put it
@@ -44,14 +43,14 @@ pub unsafe fn run_with_context(
             config: Arc::into_raw(config),
             arch: Arc::into_raw(arch.clone()),
             cpu,
-            thread: Arc::into_raw(td),
+            thread: &td,
         },
         &arch,
     ));
 
     unsafe { cx.as_mut().activate() };
 
-    // Prevent any code before and after this line to cross this line.
+    // Prevent re-order of execution on any code to cross this line.
     core::sync::atomic::fence(Ordering::AcqRel);
 
     main()
@@ -77,14 +76,14 @@ pub fn arch() -> BorrowedArc<ArchConfig> {
     }
 }
 
-/// # Interrupt safety
-/// This function is interrupt safe.
-pub fn current_thread() -> BorrowedArc<Thread> {
+/// Returns [LocalState] for calling thread or [None] if called from interrupt handler.
+///
+/// Although the returned reference has `'static` lifetime but it cannot escape from the calling
+/// thread since [LocalState] does not implement [Sync].
+pub fn current_thread() -> Option<&'static LocalState> {
     // It does not matter if we are on a different CPU after we load the Context::thread because it
     // is going to be the same one since it represent the current thread.
-    unsafe {
-        BorrowedArc::from_non_null(Context::load_static_ptr::<{ current_thread_offset() }, _>())
-    }
+    unsafe { Context::load_volatile_ptr::<{ current_thread_offset() }, LocalState>().as_ref() }
 }
 
 pub const fn current_thread_offset() -> usize {
@@ -93,22 +92,37 @@ pub const fn current_thread_offset() -> usize {
 
 /// Pin the calling thread to one CPU.
 ///
-/// This thread will never switch to a different CPU until the returned [`PinnedContext`] is dropped
-/// and it is not allowed to sleep.
+/// The calling thread will never switch to a different CPU until the returned [PinnedContext] is
+/// dropped.
 ///
-/// See `critical_enter` and `critical_exit` on the PS4 for a reference. Beware that our
-/// implementation a bit different. The PS4 **allow the thread to sleep but we don't**.
+/// See `critical_enter` on the Orbis for a reference.
+///
+/// # Panics
+/// If called from interrupt handler.
+///
+/// # Reference offsets
+/// | Version | Offset |
+/// |---------|--------|
+/// |PS4 11.00|0x38D170|
 pub fn pin_cpu() -> PinnedContext {
-    let td = current_thread();
+    let td = current_thread().unwrap();
 
     // Prevent all operations after this to get executed before this line. See
     // https://github.com/rust-lang/rust/issues/130655#issuecomment-2365189317 for the explanation.
-    unsafe { td.active_pins().fetch_add(1, Ordering::Acquire) };
+    unsafe { td.thread().active_pins().fetch_add(1, Ordering::Acquire) };
 
-    PinnedContext {
-        td,
-        phantom: PhantomData,
-    }
+    PinnedContext(td)
+}
+
+/// # Safety
+/// - This function can only be called from interrupt handler while the interrupt is disabled.
+/// - There can be only one active [InterruptGuard] per CPU.
+pub unsafe fn handle_interrupt() -> InterruptGuard {
+    let td = unsafe { Context::load_volatile_ptr::<{ current_thread_offset() }, LocalState>() };
+
+    unsafe { Context::write_ptr::<{ current_thread_offset() }, LocalState>(null()) };
+
+    InterruptGuard { td }
 }
 
 /// Implementation of `pcpu` structure.
@@ -133,23 +147,16 @@ pub fn pin_cpu() -> PinnedContext {
 struct Base {
     config: *const Config,
     arch: *const ArchConfig,
-    cpu: usize,            // pc_cpuid
-    thread: *const Thread, // pc_curthread
+    cpu: usize,                // pc_cpuid
+    thread: *const LocalState, // pc_curthread
 }
 
-impl Drop for Base {
-    fn drop(&mut self) {
-        panic!("dropping Context can cause a bug so it is not supported");
-    }
-}
+const _: () = assert!(!core::mem::needs_drop::<Context>());
 
 /// RAII struct to pin the current thread to a CPU.
 ///
-/// This struct must not implement [`Send`] and [`Sync`].
-pub struct PinnedContext {
-    td: BorrowedArc<Thread>,
-    phantom: PhantomData<Rc<()>>, // Make sure we are !Send and !Sync.
-}
+/// This struct must not implement [Send] and [Sync].
+pub struct PinnedContext(&'static LocalState);
 
 impl PinnedContext {
     /// See [`CpuLocal`] for a safe alternative if you want to store per-CPU value.
@@ -163,11 +170,30 @@ impl PinnedContext {
 }
 
 impl Drop for PinnedContext {
+    /// See `critical_exit` on the Orbis for a reference.
+    ///
+    /// # Reference offsets
+    /// | Version | Offset |
+    /// |---------|--------|
+    /// |PS4 11.00|0x38D190|
     fn drop(&mut self) {
         // Prevent all operations before this to get executed after this line. See
         // https://github.com/rust-lang/rust/issues/130655#issuecomment-2365189317 for the explanation.
-        unsafe { self.td.active_pins().fetch_sub(1, Ordering::Release) };
+        let td = self.0;
+
+        unsafe { td.thread().active_pins().fetch_sub(1, Ordering::Release) };
 
         // TODO: Implement td_owepreempt.
+    }
+}
+
+/// RAII struct to handle interrupt.
+pub struct InterruptGuard {
+    td: *const LocalState, // This MUST not be exposed.
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        unsafe { Context::write_ptr::<{ current_thread_offset() }, LocalState>(self.td) };
     }
 }

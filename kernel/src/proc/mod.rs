@@ -1,5 +1,4 @@
 pub use self::abi::*;
-pub use self::cell::*;
 pub use self::pid::*;
 pub use self::process::*;
 pub use self::thread::*;
@@ -16,7 +15,6 @@ use macros::bitflag;
 use rustc_hash::FxBuildHasher;
 
 mod abi;
-mod cell;
 mod pid;
 mod process;
 mod thread;

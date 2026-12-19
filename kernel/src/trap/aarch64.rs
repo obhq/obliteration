@@ -1,7 +1,7 @@
 /// Main entry point for interrupt.
 ///
 /// This will be called by an inline assembly.
-pub extern "C" fn interrupt_handler(_: &mut TrapFrame) {
+pub unsafe extern "C" fn interrupt_handler(_: &mut TrapFrame) {
     todo!()
 }
 
