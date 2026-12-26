@@ -15,6 +15,9 @@ pub struct Mutex<T> {
 impl<T> Mutex<T> {
     /// See `mtx_init` on the Orbis for a reference.
     ///
+    /// # Context safety
+    /// This function does not require a CPU context.
+    ///
     /// # Reference offsets
     /// | Version | Offset |
     /// |---------|--------|
@@ -24,6 +27,14 @@ impl<T> Mutex<T> {
             data: UnsafeCell::new(data),
             owning: AtomicUsize::new(MTX_UNOWNED),
         }
+    }
+
+    /// Returns a mutable reference to the underlying data.
+    ///
+    /// # Context safety
+    /// This function does not require a CPU context.
+    pub fn get_mut(&mut self) -> &mut T {
+        self.data.get_mut()
     }
 
     /// See `_mtx_lock_flags` on the Orbis for a reference.

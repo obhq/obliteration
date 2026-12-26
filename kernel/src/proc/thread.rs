@@ -1,26 +1,41 @@
 use super::Proc;
 use alloc::sync::Arc;
 use core::cell::Cell;
+use core::hash::{Hash, Hasher};
+use core::num::NonZero;
 use core::sync::atomic::AtomicU8;
 
 /// We subtitute `TDP_NOSLEEPING` with [None] from
 /// [current_thread()](crate::context::current_thread()) since it is the only cases the thread
 /// should not allowed to sleep.
 pub struct Thread {
+    id: ThreadId,          // td_tid
     active_pins: AtomicU8, // td_critnest
 }
 
 impl Thread {
+    /// See `thread_alloc` on the Orbis for a reference.
+    ///
+    /// # Reference offsets
+    /// | Version | Offset |
+    /// |---------|--------|
+    /// |PS4 11.00|0x20D290|
+    pub fn new() -> Arc<Self> {
+        // The Orbis also call thread_reap here but we do it somewhere else instead.
+        todo!()
+    }
+
     /// This function does not do anything except initialize the struct memory. It is the caller
     /// responsibility to configure the thread after this so it have a proper states and trigger
     /// necessary events.
     ///
     /// # Context safety
     /// This function does not require a CPU context.
-    pub fn new_bare() -> Self {
+    pub fn new_bare(id: ThreadId) -> Self {
         // td_critnest on the PS4 started with 1 but this does not work in our case because we use
         // RAII to increase and decrease it.
         Self {
+            id,
             active_pins: AtomicU8::new(0),
         }
     }
@@ -34,6 +49,20 @@ impl Thread {
     /// This value must not modified by the other thread.
     pub unsafe fn active_pins(&self) -> &AtomicU8 {
         &self.active_pins
+    }
+}
+
+impl PartialEq for Thread {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Thread {}
+
+impl Hash for Thread {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
     }
 }
 
@@ -94,6 +123,17 @@ impl LocalState {
         }
 
         Some(HeapGuard(&self.heap_disabled))
+    }
+}
+
+/// Identifier of [Thread].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ThreadId(NonZero<u32>);
+
+impl ThreadId {
+    pub fn new(v: u32) -> Option<Self> {
+        // TODO: Check maximum value.
+        NonZero::new(v).map(Self)
     }
 }
 
