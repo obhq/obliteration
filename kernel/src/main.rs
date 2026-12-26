@@ -8,7 +8,7 @@ use self::context::{arch, config};
 use self::dmem::Dmem;
 use self::imgact::Ps4Abi;
 use self::malloc::KernelHeap;
-use self::proc::{Fork, LocalState, Proc, ProcAbi, ProcMgr, Thread};
+use self::proc::{Fork, LocalState, Proc, ProcAbi, ProcMgr, Thread, ThreadId};
 use self::sched::sleep;
 use self::uma::Uma;
 use self::vm::Vm;
@@ -76,14 +76,17 @@ fn main(map: &'static ::config::KernelMap, config: &'static ::config::Config) ->
     let arch = unsafe { self::arch::setup_main_cpu(&config, cpu, map) };
 
     // Setup proc0 to represent the kernel.
-    let proc0 = Proc::new_bare(Arc::new(Proc0Abi));
+    let mut proc0 = Proc::new_bare(Arc::new(Proc0Abi));
 
     // Setup thread0 to represent this thread.
-    let proc0 = Arc::new(proc0);
-    let thread0 = Thread::new_bare();
+    let thread0 = Thread::new_bare(ThreadId::new(100000).unwrap());
+    let thread0 = Arc::new(thread0);
+
+    proc0.linkup(thread0.clone());
 
     // Activate CPU context.
-    let thread0 = LocalState::new(proc0, Arc::new(thread0));
+    let proc0 = Arc::new(proc0);
+    let thread0 = LocalState::new(proc0, thread0);
 
     unsafe { self::context::run_with_context(config, arch, 0, thread0, move || run(map, params1)) };
 }
@@ -262,15 +265,17 @@ fn run(map: &'static ::config::KernelMap, param1: Arc<Param1>) -> ! {
     // then loop the list to execute all of it. We manually execute those functions instead for
     // readability. This also allow us to pass data from one function to another function. See
     // mi_startup function on the Orbis for a reference.
-    let pmgr = ProcMgr::new();
     let (vm, uma) = init_vm(phys_avail, &dmem);
 
     // Activate stage 2 heap.
+    let pmgr = ProcMgr::new();
+
     info!("Activating stage 2 heap.");
 
     unsafe { KERNEL_HEAP.activate_stage2(vm, uma) };
 
     // Run remaining sysinit vector.
+    proc0_init(); // 649 on PS4 11.00.
     create_init(&pmgr); // 659 on PS4 11.00.
     swapper(&pmgr); // 1119 on PS4 11.00.
 }
@@ -483,6 +488,14 @@ fn init_vm(phys_avail: [usize; 61], dmem: &Dmem) -> (&'static Vm, &'static Uma) 
     // Initialize UMA.
     (vm, Uma::new(vm))
 }
+
+/// See `proc0_init` function on the Orbis for a reference.
+///
+/// # Reference offsets
+/// | Version | Offset |
+/// |---------|--------|
+/// |PS4 11.00|0x2BE290|
+fn proc0_init() {}
 
 /// See `create_init` function on the Orbis for a reference.
 ///

@@ -30,7 +30,7 @@ impl ProcMgr {
         let events = Arc::default();
 
         Arc::new(Self {
-            procs: Mutex::new(HashMap::with_hasher(FxBuildHasher)),
+            procs: Mutex::default(),
             events,
         })
     }
@@ -60,8 +60,11 @@ impl ProcMgr {
             todo!()
         }
 
-        // Create process.
-        Ok(Proc::new(abi, &self.events))
+        // Create process. The Orbis will allocate main thread here but we do it before process_ctor
+        // instead.
+        Proc::new(abi, &self.events);
+
+        todo!()
     }
 }
 
@@ -71,6 +74,7 @@ impl Subsystem for ProcMgr {}
 #[derive(Default)]
 pub struct ProcEvents {
     pub process_init: Event<fn(&mut Proc)>,
+    /// Beware that our implementation trigger at different stage (see [Proc::new()]).
     pub process_ctor: Event<fn(&Weak<Proc>)>,
 }
 

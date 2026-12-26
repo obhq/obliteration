@@ -95,6 +95,9 @@ impl Uma {
         uma
     }
 
+    /// `align` is the actual alignment **minus** one, which mean if you want each item to be 8
+    /// bytes alignment this value need to be 7.
+    ///
     /// See `uma_zcreate` on the Orbis for a reference.
     ///
     /// # Reference offsets
